@@ -1,0 +1,11 @@
+altgraph==0.17.5
+cffi==2.1.1
+cryptography==51.0.1
+macholib==1.16.4
+packaging==26.4
+pillow==13.0.0
+pycparser==3.12
+pyinstaller==6.22.3
+pyinstaller-hooks-contrib==2026.11
+qrcode==8.3.1
+setuptools==84.2.1
