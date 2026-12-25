@@ -4,16 +4,16 @@ import wallet as w
 from unittest.mock import Mock
 from cryptography.exceptions import InvalidTag
 with tempfile.TemporaryDirectory() as d:
- w.home=Path(d);w.root=w.t.Tk();w.root.update()
+ w.home=Path(d);w.root=w.t.Tk();w.root.withdraw();w.root.update()
  for name in ('account','amount','fee_mode','fee','balance','status','dest','node'):
   setattr(w,name,w.t.StringVar())
  k=os.urandom(32);a=w.address(k);other=w.address(os.urandom(32))
  old=os.urandom(16).hex();new=os.urandom(16).hex()
  b=w.seal(k,old);w.save_new(w.home/(a+'.wart'),b)
- w.account.set(a);w.node.set(w.NODES[0]);w.authorize(a,b)
- w.msg=Mock();w.device=lambda *_:True;w.prompt=lambda *_:old
+ w.account.set(a);w.node.set(w.NODES[0]);w.authorize(a,b,old)
+ w.draw=Mock();w.msg=Mock();w.device=lambda *_:True;w.prompt=lambda *_:old
  w.ask.askstring=Mock(side_effect=[other,'4'])
- w.configure()
+ w.configure();w.authorize(a,b,old)
  try:w.rotate(a,old,new,w.home/'missing');raise AssertionError()
  except FileNotFoundError:pass
  assert w.blob(a)==b
@@ -25,14 +25,14 @@ with tempfile.TemporaryDirectory() as d:
  addr,data=w.unpack(next(w.home.glob('*.wartbackup')))
  assert w.unlock(data,new,addr)==k
  print('password, backup, blocked write, encrypted rules OK')
- w.authorize(a,w.blob(a))
+ w.authorize(a,w.blob(a),new)
  w.checked=lambda *_:({'height':10},300000000);w.network_fees=lambda:(1000448,1000448)
  w.fee_mode.set('Auto');w.fill_max();assert w.amount.get()=='2.98999552'
  w.fee_mode.set('Custom');w.fee.set('0.01572864');w.fill_max()
  assert w.amount.get()=='2.98427136',w.amount.get()
  w.dest.set(other);w.draw=Mock();w.lock()
  assert not w.amount.get() and not w.fee.get() and not w.dest.get() and w.fee_mode.get()=='Auto'
- w.authorize(a,w.blob(a));w.balance.set('3 WART')
+ w.authorize(a,w.blob(a),new);w.balance.set('3 WART')
  w.checked=Mock(side_effect=TimeoutError);w.query()
  for _ in range(20):w.root.update();time.sleep(.01)
  assert w.balance.get()=='— WART' and 'failed' in w.status.get()

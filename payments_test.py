@@ -10,7 +10,7 @@ with tempfile.TemporaryDirectory() as td:
  to=w.address(os.urandom(32))
  w.fee_mode=Mock(get=Mock(return_value='Auto'))
  w.balance=Mock();w.status=Mock();w.account,w.dest,w.amount,w.fee,w.node=[Mock(get=Mock(return_value=v)) for v in (a,to,'1','0.00001000',w.NODES[0])]
- w.device=lambda *_:True;w.en=True;w.msg=Mock();w.show=Mock();w.prompt=lambda *_:p;w.draw=Mock();w.authorize(a,b)
+ w.device=lambda *_:True;w.en=True;w.msg=Mock();w.show=Mock();w.prompt=lambda *_:p;w.draw=Mock();w.authorize(a,b,p)
  assert w.active()
  f.write_bytes(b[:-1]+bytes([b[-1]^1]));assert not w.active()
  f.write_bytes(b);folder=w.home/'export';folder.mkdir();w.filedialog.askdirectory=lambda:str(folder)
@@ -36,7 +36,8 @@ with tempfile.TemporaryDirectory() as td:
  w.wait_network=lambda fn:fn();w.root=None
  answers=iter([to,"1.00001000"])
  w.ask.askstring=lambda *args,**kwargs:next(answers)
- w.configure()
+ w.authorize(a,b,p);w.configure()
+ opts=w.read_options(a,k);opts.update(dual=True,suffix=True);w.write_options(a,k,opts);w.authorize(a,b,p)
  assert w.permitted(a,p,to,100001000) and not w.permitted(a,p,to,100001001)
  assert not w.permitted(a,p,a,1)
  raw=w.rules_path(a).read_bytes()
@@ -57,14 +58,14 @@ with tempfile.TemporaryDirectory() as td:
  original=w.network_fees
  w.network_fees=Mock(side_effect=[(1000,1000),(1100,1100)])
  w.send();assert not txs and not w.pending(a).exists()
- w.network_fees=lambda:(1000,9000)
+ w.network_fees=lambda:(1000,30000001)
  w.send();assert not txs
  w.fee_mode.get.return_value='Custom'
  w.send();assert not txs
  w.network_fees=original
  w.fee_mode.get.return_value='Auto'
  w.send();assert len(txs)==1 and w.pending(a).exists() and txs[0]['fee']=='0.00001000'
- w.verified=None;w.authorize(a,w.blob(a));w.send();assert len(txs)==1 and w.pending(a).exists()
+ w.verified=None;w.authorize(a,w.blob(a),p);w.send();assert len(txs)==1 and w.pending(a).exists()
  confirmed=True;fork=False
  for change in [dict(blockHeight=51),dict(nonceId=0,feeE8=2000,fee='0.00002000'),dict(confirmations=1),dict(toAddress=a),dict(amountE8=1)]:
   w.check_pending();assert w.pending(a).exists()

@@ -20,3 +20,6 @@ pycache/
 *.spec
 Verify
 signer.dylib
+
+Touch
+*.security49

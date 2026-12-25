@@ -6,6 +6,7 @@ with tempfile.TemporaryDirectory() as td:
  w.home=Path(td);w.en=True;w.device=lambda *_:True;w.msg=Mock();w.draw=Mock();w.root=None
  for name in ('fee_mode','account','amount','balance','fee','status','dest'):
   setattr(w,name,Mock())
+ w.account.set.side_effect=lambda x:setattr(w.account.get,'return_value',x)
  p='example only password'
  w.prompt=lambda *_:p
  w.create();assert len(w.accounts())==1

@@ -62,7 +62,7 @@ def confirm_recipient(to,n,f):
     if value is None:return False
     if value.strip().lower()!=to[-8:]:
         msg.showerror('WART','Address mismatch. Not sent.');return False
-    return device('WART authorize total '+fmt(n+f)+' WART → '+to)
+    return True
 def clean_node(value):
     value=value.strip().lower().removesuffix('/')
     match=re.fullmatch(r'(https?)://([a-z0-9.-]{1,253})(?::([0-9]{1,5}))?',value)
@@ -177,12 +177,97 @@ def readfile(path,size):
 def blob(a):
     if not re.fullmatch('[0-9a-f]{48}',a):raise ValueError()
     return readfile(home/(a+'.wart'),76)
-def authorize(a,data):
-    global verified
-    verified=(a,sha(data),time.monotonic()+120)
+import hmac,base64
+session_key=bytearray()
+options={}
+limits=([],None)
+def prefs_file(a):return home/(a+'.security49')
+def read_options(a,k=None):
+    path=prefs_file(a)
+    try:size=path.lstat().st_size
+    except FileNotFoundError:return dict(minutes=15,dual=False,reauth=False,suffix=False,touch='')
+    if not 32<size<65536:raise ValueError()
+    raw=readfile(path,size)
+    if k is not None and not hmac.compare_digest(raw[:32],hmac.digest(k,b'WART-local-settings-v1'+raw[32:],'sha256')):raise ValueError()
+    v=json.loads(raw[32:])
+    if v['minutes'] not in (2,5,15) or any(type(v[i])!=bool for i in ('dual','reauth','suffix')) or not isinstance(v['touch'],str):raise ValueError()
+    return v
+def write_options(a,k,v):
+    raw=json.dumps(v,sort_keys=True).encode()
+    replace_file(prefs_file(a),hmac.digest(k,b'WART-local-settings-v1'+raw,'sha256')+raw)
+def touch(a,mode,payload):
+    binding=a+':'+sha(blob(a)).hex()
+    return subprocess.run([str(base/'Touch'),mode,binding],input=payload,stdout=subprocess.PIPE,
+        timeout=60,check=True,env={'PATH':'/usr/bin'}).stdout
+def authenticate(a,opts,reason,use_touch=False):
+    if opts['dual']:
+        if not device(reason):return None
+    elif use_touch and opts['touch']:
+        try:return touch(a,'open',base64.b64decode(opts['touch'],validate=True)).decode()
+        except Exception:
+            msg.showwarning('WART','Touch ID unavailable or cancelled. Use your wallet password.')
+            return None
+    return prompt('Wallet password')
+def forget():
+    global verified,options,limits
+    verified=None
+    session_key[:]=bytes(len(session_key));session_key.clear()
+    options={};limits=([],None)
+def policy_stamp(a):
+    result=[]
+    for path in (rules_path(a),prefs_file(a)):
+        try:size=path.lstat().st_size
+        except FileNotFoundError:result.append(None);continue
+        if not 0<size<65536:raise ValueError()
+        result.append(sha(readfile(path,size)))
+    return tuple(result)
+def authorize(a,data,password):
+    global verified,options,limits
+    forget()
+    stamp=policy_stamp(a)
+    k=unlock(data,password,a)
+    opts=read_options(a,k)
+    rules=read_limits(a,password)
+    if stamp!=policy_stamp(a) or data!=blob(a) or a!=account.get():raise ValueError()
+    options=opts;limits=rules
+    if not (opts['reauth'] or opts['dual']):session_key.extend(k)
+    verified=(a,sha(data),time.monotonic()+opts['minutes']*60,stamp,time.time()+opts['minutes']*60)
 def active():
-    try:return verified and verified[0]==account.get() and time.monotonic()<verified[2] and verified[1]==sha(blob(account.get()))
-    except Exception:return False
+    if not verified:return False
+    try:
+        a,b,end,stamp,wall=verified
+        if a==account.get() and time.monotonic()<end and time.time()<wall and b==sha(blob(a)) and stamp==policy_stamp(a):return True
+    except Exception:pass
+    return False
+def login_settings():
+    if not active():return lock()
+    a=account.get()
+    w=t.Toplevel(root);w.title('Security settings');w.transient(root);w.grab_set()
+    area=ttk.Frame(w,padding=24);area.pack()
+    minutes=t.StringVar(value=str(options['minutes']))
+    ttk.Label(area,text='Lock after unlock (minutes)').pack(anchor='w')
+    ttk.Combobox(area,textvariable=minutes,values=('2','5','15'),state='readonly').pack(anchor='w',pady=8)
+    fields={}
+    for name,caption in [('touch','Enable Touch ID on this Mac'),('reauth','Verify each transfer'),('dual','Require system + wallet password for unlock and transfers'),('suffix','Confirm last 8 recipient characters')]:
+        fields[name]=t.BooleanVar(value=bool(options[name]))
+        ttk.Checkbutton(area,text=caption,variable=fields[name]).pack(anchor='w',pady=5)
+    ttk.Label(area,text='With both transfer checks off, anyone using this unlocked wallet can send.\nDual verification overrides Touch ID shortcuts. Saving locks this account.',wraplength=440).pack(anchor='w',pady=14)
+    def save():
+        v=dict(minutes=int(minutes.get()),**{n:x.get() for n,x in fields.items()})
+        w.destroy()
+        if not active():return lock()
+        if not device('WART change security settings'):return
+        try:
+            p=prompt('Current wallet password')
+            if p is None:return
+            k=unlock(blob(a),p,a)
+            v['touch']=(options['touch'] or base64.b64encode(touch(a,'enable',p.encode())).decode()) if v['touch'] else ''
+            if not active() or a!=account.get():return lock()
+            write_options(a,k,v)
+            lock()
+        except Exception:msg.showerror('WART','Not saved. Check password, Touch ID enrollment and Secure Enclave availability.')
+    ttk.Button(area,text='Save & lock',command=save).pack(side='right')
+    ttk.Button(area,text='Cancel',command=w.destroy).pack(side='left')
 def reset_payment():
     dest.set('');amount.set('');fee.set('');fee_mode.set('Auto')
 def invalidate():
@@ -212,7 +297,7 @@ def replace_file(path,data):
         f.write(data);f.flush();os.fsync(f.fileno())
     os.replace(f.name,path)
 def rotate(a,old,new,folder):
-    if len(new)<16 or old==new:raise ValueError()
+    if len(new)<8 or old==new:raise ValueError()
     current=blob(a)
     k=unlock(current,old,a)
     updated=seal(k,new)
@@ -231,6 +316,9 @@ def rotate(a,old,new,folder):
     addr,copy=unpack(target)
     if addr!=a or copy!=updated or unlock(copy,new,a)!=k:raise ValueError()
     if not active() or account.get()!=a or blob(a)!=current:raise ValueError()
+    opts=read_options(a,k)
+    if opts['touch']:
+        opts['touch']='';write_options(a,k,opts)
     replace_file(home/(a+'.wart'),updated)
     try:
         if replacement:replace_file(rules,replacement)
@@ -243,9 +331,9 @@ def change_password():
         a=account.get();old=prompt('Current password')
         if old is None:return
         unlock(blob(a),old,a)
-        new=prompt('New password · 16+ characters')
+        new=prompt('New password · 8+ characters')
         if new is None:return
-        if len(new)<16 or old==new or new!=prompt('Repeat new password'):raise ValueError()
+        if len(new)<8 or old==new or new!=prompt('Repeat new password'):raise ValueError()
         folder=filedialog.askdirectory(title='Choose an offline folder for the new encrypted backup')
         if not folder or not active():return
         rules_ok=rotate(a,old,new,folder)
@@ -295,16 +383,15 @@ def fill_max():
                 msg.showwarning('Max','Enter an exactly representable fee of at least '+fmt(hi)+' WART.');return
         if total<=f:msg.showwarning('Max','Balance does not cover the fee.');return
         if fee_mode.get()=='Auto' and guarded(lo,hi,total-f):
-            msg.showwarning('Max','Auto fee guard triggered. Check the network fee.');return
+            msg.showwarning('Max','Automatic fee exceeds 0.3 WART.');return
         amount.set(fmt(total-f));status.set('Max estimate · fee '+fmt(f)+' WART')
     except Exception:msg.showerror('Max','Check nodes, balance and fee. No payment sent.')
 
-def choose_account(a,data=None):
-    global verified
-    verified=None
+def choose_account(a,data=None,password=None):
+    forget()
     reset_payment();invalidate()
     account.set(a)
-    if data is not None:authorize(a,data)
+    if data is not None:authorize(a,data,password)
     draw()
 def alias(a):
     try:
@@ -330,18 +417,19 @@ def rename_account(a,offset):
         msg.showerror('WART','Could not save label');return
     draw('accounts',offset)
 def lock():
-    global verified
-    verified=None;reset_payment();invalidate();draw()
+    forget();reset_payment();invalidate();draw()
 def tick():
-    if verified and not active() and root.grab_current() is None:lock()
+    if verified and not active():
+        session_key[:]=bytes(len(session_key));session_key.clear()
+        if root.grab_current() is None:lock()
     root.after(1000,tick)
-def verify():
-    if not device('WART unlock local wallet'):return
+def verify(use_touch=False):
     try:
-        a=account.get();data=blob(a);p=prompt('Verify wallet password')
+        a=account.get();data=blob(a);opts=read_options(a)
+        p=authenticate(a,opts,'WART unlock local wallet',use_touch)
         if p is None:return
-        unlock(data,p,a);authorize(a,data);draw()
-    except Exception:msg.showerror('WART','Wrong password or damaged file. Receiving disabled.')
+        authorize(a,data,p);draw()
+    except Exception:msg.showerror('WART','Check wallet password, local settings and transfer rules.')
 def unpack(path):
     if path.suffix.lower()=='.wart':
         return path.stem,readfile(path,76)
@@ -349,7 +437,7 @@ def unpack(path):
     if raw[:4]!=b'WRT3':raise ValueError()
     return raw[4:28].hex(),raw[28:]
 def archive(restore=False,verify_only=False):
-    if not device('WART manage encrypted backup'):return
+    if restore and not device('WART manage encrypted backup'):return
     try:
         if restore:
             path=filedialog.askopenfilename(filetypes=[('WART',('*.wart','*.wartbackup'))])
@@ -371,7 +459,7 @@ def archive(restore=False,verify_only=False):
             if target.exists():
                 if blob(a)!=data:raise ValueError()
             else:save_new(target,data)
-            choose_account(a,data)
+            choose_account(a)
         else:
             folder=filedialog.askdirectory()
             if not folder:return
@@ -463,14 +551,18 @@ def configure():
         with tempfile.NamedTemporaryFile(dir=home,delete=False) as out:
             out.write(raw);out.flush();os.fsync(out.fileno())
         os.replace(out.name,rules_path(a))
-        msg.showinfo('WART','Rules saved for this Mac.')
+        lock();msg.showinfo('WART','Rules saved. Unlock to continue.')
     except Exception:msg.showerror('WART','Not saved. Check password, limit and up to 8 addresses.')
-def permitted(a,password,to,total):
+def read_limits(a,password):
     path=rules_path(a)
+    if not os.path.lexists(path):return ([],None)
     size=path.lstat().st_size
     if not 44<size<1024:raise ValueError()
     raw=readfile(path,size)
     targets,cap=json.loads(cipher(password,raw[:16]).decrypt(raw[16:28],raw[28:],b'RULE4'+a.encode()))
+    return targets,cap
+def permitted(a,password,to,total):
+    targets,cap=read_limits(a,password) if password is not None else limits
     return (not targets or to in targets) and (cap is None or total<=cap)
 def check_pending():
     a=account.get()
@@ -497,7 +589,7 @@ def check_pending():
         show('Unverified or inconsistent. Sending paused.',h)
 def prompt(title):return ask.askstring('WART',title,show='•',parent=root)
 def create(importing=False):
-    if not device('WART create or import account'):return
+    if importing and not device('WART import account'):return
     try:
         if importing:
             v=prompt('64 hex characters · private key')
@@ -505,13 +597,13 @@ def create(importing=False):
             k=bytes.fromhex(v.strip())
         else:k=os.urandom(32)
         a=address(k)
-        p=prompt('New password · 16+ characters, no reset')
+        p=prompt('New password · 8+ characters, no reset')
         if p is None:return
-        if len(p)<16 or p!=prompt('Repeat password'):raise ValueError()
+        if len(p)<8 or p!=prompt('Repeat password'):raise ValueError()
         data=seal(k,p)
         unlock(data,p,a)
         save_new(home/(a+'.wart'),data)
-        choose_account(a,data)
+        choose_account(a,data,p)
         msg.showinfo('WART','Choose Backup, then Verify backup and check the address before receiving funds.')
     except Exception:msg.showerror('WART','Check key, duplicate account or password.')
 def key():
@@ -577,7 +669,7 @@ def network_fees():
     if len(fees)!=2:raise ValueError()
     return min(fees),max(fees)
 def guarded(low,high,n):
-    return high>5000000 or high>3*low or high*10>n
+    return high > 30_000_000
 def send():
     sent=False
     reason='Check wallet state'
@@ -585,8 +677,6 @@ def send():
         a=account.get();to=dest.get().strip().lower()
         if pending(a).exists():return check_pending()
         if not active():return lock()
-        if not rules_path(a).exists():
-            msg.showinfo('WART','Set Transfer rules before sending.');return
         reason='Invalid recipient or checksum'
         b=bytes.fromhex(to)
         if len(to)!=48 or len(b)!=24 or sha(b[:20])[:4]!=b[20:]:raise ValueError()
@@ -604,7 +694,7 @@ def send():
         if not active():return lock()
         if auto:
             if guarded(low,minimum,n):
-                msg.showwarning('Auto fee paused','Node minimums: '+fmt(low)+' / '+fmt(minimum)+' WART.\nFee exceeds 0.05 WART or 10% of amount, or node quotes differ by more than 3×. Check independently before using Custom.');return
+                msg.showwarning('Auto fee paused','Node minimums: '+fmt(low)+' / '+fmt(minimum)+' WART.\nFee exceeds 0.3 WART. Check independently before using Custom.');return
             f=minimum
         else:
             reason='Enter a positive fee with up to 8 decimals'
@@ -626,11 +716,17 @@ def send():
             reason='Insufficient balance. Available '+fmt(total)+' / required '+fmt(n+f)+' WART'
             raise ValueError()
         if not active():return lock()
-        if not confirm_recipient(to,n,f):return
+        if options['suffix'] and not confirm_recipient(to,n,f):return
         if not active():return lock()
-        reason='Wrong password or invalid wallet file'
-        password=prompt('Wallet password')
-        if password is None:return
+        password=None
+        if options['dual'] or options['reauth']:
+            use_touch=False
+            if options['touch'] and not options['dual']:
+                choice=msg.askyesnocancel('WART','Use Touch ID? Choose No for wallet password.')
+                if choice is None:return
+                use_touch=choice
+            password=authenticate(a,options,'WART authorize '+fmt(n+f)+' WART to '+to,use_touch)
+            if password is None:return
         reason='Check password and transfer rules'
         if not permitted(a,password,to,n+f):
             msg.showerror('WART','Recipient not allowed or total exceeds limit. Not sent.');return
@@ -641,7 +737,8 @@ def send():
             msg.showwarning('Fee changed','New minimum: '+fmt(latest[1])+' WART. Nothing sent. Review again.');return
         if not active():return lock()
         reason='Wrong password or invalid wallet file'
-        k=unlock(blob(a),password,a)
+        k=unlock(blob(a),password,a) if password is not None else bytes(session_key)
+        if len(k)!=32 or address(k)!=a:raise ValueError()
         del password
         reason='Local signing failed. Check app integrity'
         try:tx,h=payment(k,to,n,f,head)
@@ -787,7 +884,7 @@ def draw(section='overview',offset=None):
     t.Label(top,image=brand_logo(),bg=bg,bd=0).pack(side='left',padx=(0,10))
     label(top,'Warthog Wallet   ',19,title,True,'left')
     chip=frame(top,'left',color=hover,fill='none')
-    label(chip,'  BETA 4.8  ',11,muted,True,y=5)
+    label(chip,'  BETA 4.9  ',11,muted,True,y=5)
     if opened:button(top,'Lock',lock,'soft','right')
     button(top,'Light mode' if dark else 'Dark mode',switch_theme,'plain','right')
     rule(root)
@@ -811,7 +908,7 @@ def draw(section='overview',offset=None):
             status.set('Unlock your wallet first');return
         draw(name)
     aside=frame(rail,'bottom',20,22)
-    label(aside,'Unlocked  ·  2 min' if opened else 'Locked',13,link,True)
+    label(aside,'Unlocked  ·  '+str(options['minutes'])+' min' if opened else 'Locked',13,link,True)
     label(aside,'WART  /  Legacy Mainnet',12,muted,y=(5,0))
     heading=frame(content,y=(3,6))
     label(heading,pages[page] if account.get() else (pages[page] if page=='backup' else 'Welcome'),27,title,True,'left')
@@ -869,7 +966,7 @@ def draw(section='overview',offset=None):
         return
     if page=='overview':
         if not opened and page=='overview':
-            hero('WART    /    MAINNET','Wallet locked','macOS authentication   +   wallet password')
+            hero('WART    /    MAINNET','Wallet locked','Unlock this account to continue')
         names=accounts()
         compact=opened and page=='overview'
         if not compact:label(content,'Current account',13,muted,True,y=(12,5))
@@ -880,15 +977,19 @@ def draw(section='overview',offset=None):
             choose_account(names[combo.current()])
         combo.bind('<<ComboboxSelected>>',select)
         if not opened:
-            note('Unlock to view balance and receive funds. Automatic lock after two minutes.')
-            button(frame(content),'Verify & unlock',verify,'main')
+            note('Unlock to view balance and receive funds.')
+            row=frame(content)
+            button(row,'Wallet password',verify,'main')
+            try:opts=read_options(a)
+            except Exception:return
+            if opts['touch'] and not opts['dual']:button(row,'Touch ID',lambda:verify(True),'soft')
             return
     if page=='security':
         note('Rules apply on this Mac only. Stop screen sharing before revealing a key.')
-        action('Transfer rules','Allowed addresses and per-transfer cap',configure)
+        action('Transfer rules','Optional whitelist and transfer limit',configure)
         action('View key','Visible for 15 seconds. Do not capture.',backup)
         action('Change password','Re-encrypt this account and its rules',change_password)
-        action('Lock now','Hide current account details',lock)
+        action('Security settings','Touch ID, transfer checks and auto-lock',login_settings)
         return
     if page=='send':
         source=frame(content,y=(10,5),color=hover)
@@ -969,7 +1070,7 @@ if __name__=='__main__':
     try:fcntl.flock(instance,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:
         msg.showinfo('WART','Wallet already open');sys.exit()
-    root=t.Tk();root.title('WART   •   Beta 4.8');root.geometry('1030x780');root.minsize(940,740)
+    root=t.Tk();root.title('WART   •   Beta 4.9');root.geometry('1030x780');root.minsize(940,740)
     family=brand_fonts();logos={}
     dark=(home/'appearance').is_file() and (home/'appearance').read_bytes()==b'dark'
     custom,selected=load_nodes()
@@ -981,7 +1082,7 @@ if __name__=='__main__':
     if '--test' in sys.argv:
         print('Font',family);assert family=='Montserrat'
         k=os.urandom(32);a=address(k);data=seal(k,'temporary test')
-        save_new(home/(a+'.wart'),data);account.set(a);authorize(a,data)
+        save_new(home/(a+'.wart'),data);account.set(a);authorize(a,data,'temporary test')
         for _ in range(5):
             other=os.urandom(32);addr=address(other)
             save_new(home/(addr+'.wart'),seal(other,'another test password'))
@@ -1005,4 +1106,6 @@ if __name__=='__main__':
         assert payment(k,address(os.urandom(32)),100,1,dict(pinHeight=32,pinHash='00'*32))[0]['signature65']
         subprocess.run([str(base/'Verify'),'--check'],check=True)
         lock();root.update();assert not active();root.destroy()
-    else:root.mainloop()
+    else:
+        try:root.mainloop()
+        finally:forget()
