@@ -8,6 +8,12 @@ An unofficial Apple Silicon desktop wallet for Warthog Legacy mainnet. This sour
 
 **Apple Silicon only.** The DMG is signed ad hoc and is not notarized. Gatekeeper assessment rejected this build. Review the installation notes before downloading.
 
+## What's new in macOS 4.8
+
+- Use **Max** to fill the available amount after fees.
+- Read recent transactions in a structured history view. Balance updates show the refresh time, and the wallet ignores stale responses after an account or node change.
+- Change the wallet password and create a new backup. Earlier backups still work with their original passwords.
+
 ## What to review
 
 - Local wallet encryption, backup verification and password rotation in `wallet.py` and `verify_backup.py`
