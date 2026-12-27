@@ -205,10 +205,25 @@ def authenticate(a,opts,reason,use_touch=False):
     elif use_touch and opts['touch']:
         try:return touch(a,'open',base64.b64decode(opts['touch'],validate=True)).decode()
         except Exception:
-            msg.showwarning('WART','Touch ID unavailable or cancelled. Use your wallet password.')
+            if not reason.startswith('WART authorize'):msg.showwarning('WART','Touch ID unavailable or cancelled. Use your wallet password.')
             return None
     return prompt('Wallet password')
+page=None
+receipt=None
+poll_job=None
+next_poll=0
+def interact(event=None):
+    global verified
+    if not verified or not active():return
+    a,b,_,stamp,_=verified
+    span=options['minutes']*60
+    verified=(a,b,time.monotonic()+span,stamp,time.time()+span)
+    root.session=verified
+
 def forget():
+    global receipt,poll_job,next_poll
+    receipt=poll_job=None
+    next_poll=0
     global verified,options,limits
     verified=None
     session_key[:]=bytes(len(session_key));session_key.clear()
@@ -245,10 +260,10 @@ def login_settings():
     w=t.Toplevel(root);w.title('Security settings');w.transient(root);w.grab_set()
     area=ttk.Frame(w,padding=24);area.pack()
     minutes=t.StringVar(value=str(options['minutes']))
-    ttk.Label(area,text='Lock after unlock (minutes)').pack(anchor='w')
+    ttk.Label(area,text='Lock after inactivity (minutes)').pack(anchor='w')
     ttk.Combobox(area,textvariable=minutes,values=('2','5','15'),state='readonly').pack(anchor='w',pady=8)
     fields={}
-    for name,caption in [('touch','Enable Touch ID on this Mac'),('reauth','Verify each transfer'),('dual','Require system + wallet password for unlock and transfers'),('suffix','Confirm last 8 recipient characters')]:
+    for name,caption in [('touch','Use Touch ID for unlock and verified payments'),('reauth','Verify each transfer'),('dual','Require system + wallet password for unlock and transfers'),('suffix','Confirm last 8 recipient characters')]:
         fields[name]=t.BooleanVar(value=bool(options[name]))
         ttk.Checkbutton(area,text=caption,variable=fields[name]).pack(anchor='w',pady=5)
     ttk.Label(area,text='With both transfer checks off, anyone using this unlocked wallet can send.\nDual verification overrides Touch ID shortcuts. Saving locks this account.',wraplength=440).pack(anchor='w',pady=14)
@@ -422,6 +437,8 @@ def tick():
     if verified and not active():
         session_key[:]=bytes(len(session_key));session_key.clear()
         if root.grab_current() is None:lock()
+    elif verified and root.grab_current() is None:
+        monitor()
     root.after(1000,tick)
 def verify(use_touch=False):
     try:
@@ -501,9 +518,10 @@ def block_hash(height):
     x,y=[d['hash'].lower() for d in pair]
     if x!=y or not re.fullmatch('[a-f0-9]{64}',x):raise ValueError()
     return bytes.fromhex(x)
-def confirmed(a,h,pin):
+def progress(a,h,pin):
+    count=2
     pair=multi(NODES[0],'/transaction/lookup/'+h)
-    if pair==[None,None]:return False
+    if pair==[None,None]:return -1
     if len(pair)!=2:raise ValueError()
     first=None
     for d in pair:
@@ -511,7 +529,8 @@ def confirmed(a,h,pin):
         if tx['type']!='Transfer' or tx['txHash'].lower()!=h or tx['fromAddress'].lower()!=a:raise ValueError()
         for name in ('confirmations','blockHeight','pinHeight','nonceId','amountE8','feeE8'):
             if type(tx[name]) is not int:raise ValueError()
-        if tx['confirmations']<2 or tx['blockHeight']<=pin or tx['pinHeight']!=pin:raise ValueError()
+        count=min(count,tx['confirmations'])
+        if count<0 or tx['blockHeight']<=pin or tx['pinHeight']!=pin:raise ValueError()
         b=bytes.fromhex(tx['toAddress'])
         if len(b)!=24 or sha(b[:20])[:4]!=b[20:]:raise ValueError()
         n,f=units(tx['amount']),units(tx['fee'])
@@ -522,7 +541,59 @@ def confirmed(a,h,pin):
     block_hash(first[0])
     digest=sha(block_hash(pin)+struct.pack('>II3xQ',pin,first[4],f)+b[:20]+struct.pack('>Q',n)).hex()
     if digest!=h:raise ValueError()
-    return True
+    return count
+
+def confirmed(a,h,pin):
+    count=progress(a,h,pin)
+    if count in (0,1):raise ValueError()
+    return count==2
+
+def monitor():
+    global poll_job,next_poll,receipt
+    a=account.get()
+    try:
+        h,pin=pending_info(a)
+    except FileNotFoundError:
+        poll_job=None
+        return
+    except Exception:
+        status.set('Unreadable pending record · sending paused')
+        return
+    key=(a,h,pin)
+    if poll_job and poll_job[0]!=key:poll_job=None
+    if not poll_job:
+        if time.monotonic()<next_poll:return
+        q=queue.Queue()
+        poll_job=(key,q)
+        def fetch():
+            try:q.put(progress(*key))
+            except Exception:q.put(None)
+        threading.Thread(target=fetch,daemon=True).start()
+        return
+    try:count=poll_job[1].get_nowait()
+    except queue.Empty:return
+    poll_job=None
+    next_poll=time.monotonic()+15
+    if not active() or account.get()!=a:return
+    if count==2:
+        try:
+            if pending_info(a)!=(h,pin):return
+            pending(a).unlink()
+        except Exception:
+            status.set('Cannot clear pending record · check manually')
+            return
+        invalidate()
+        if receipt and receipt[0]==h:
+            receipt[5]='Confirmed'
+        if page in ('overview','receipt'):draw(page)
+        if page=='receipt':receipt_status.set('Confirmed · 2/2')
+        status.set('Transfer confirmed · 2/2')
+        return
+    note=('Checking both nodes · retrying' if count is None else
+          'Not yet found · do not resend' if count<0 else f'Confirmations · {count}/2')
+    status.set(note)
+    if page=='receipt':receipt_status.set(note)
+
 def rules_path(a):return home/(a+'.rules')
 def configure():
     try:
@@ -575,7 +646,10 @@ def check_pending():
         msg.showerror('WART','Invalid record. Transfers paused.');return
     try:
         if not active():return lock()
-        ok=wait_network(lambda:confirmed(a,h,pin))
+        count=wait_network(lambda:progress(a,h,pin))
+        if count in (0,1):
+            show('Confirmations · '+str(count)+'/2',h);return
+        ok=count==2
         if not ok:
             heads=wait_network(lambda:multi(NODES[0],'/chain/head'))
             if len(heads)!=2 or not all(x['synced'] is True and x['height']>pin+8300 for x in heads):raise ValueError()
@@ -584,7 +658,8 @@ def check_pending():
             if not device('WART release expired hold'):return
         if not active() or pending_info(a)!=(h,pin):raise ValueError()
         pending(a).unlink();reset_payment();invalidate()
-        show('Confirmed' if ok else 'Hold cleared, payment unverified',h)
+        if page=='overview':draw('overview')
+        show('Confirmed · 2/2' if ok else 'Hold cleared, payment unverified',h)
     except Exception:
         show('Unverified or inconsistent. Sending paused.',h)
 def prompt(title):return ask.askstring('WART',title,show='•',parent=root)
@@ -671,6 +746,7 @@ def network_fees():
 def guarded(low,high,n):
     return high > 30_000_000
 def send():
+    global receipt,poll_job,next_poll
     sent=False
     reason='Check wallet state'
     try:
@@ -708,33 +784,44 @@ def send():
                 if not msg.askyesno('Round fee down?',fmt(f)+' → '+fmt(exact)+' WART',default='no'):return
                 f=exact;fee.set(fmt(f))
             if guarded(low,f,n) and not msg.askyesno('High fee','You will pay '+fmt(f)+' WART in fees. Continue?',default='no'):return
-        details='Beta · irreversible payment\n'+a+'\n→ '+to+'\nAmount '+fmt(n)+' WART\n'+fee_mode.get()+' fee '+fmt(f)+' WART\nTotal '+fmt(n+f)+' WART\nNode minimums '+fmt(low)+' / '+fmt(minimum)+' WART\n'+url
-        if not msg.askyesno('Confirm payment',details,default='no'):return
-        reason='Nodes unavailable, unsynced or inconsistent'
-        head,total=wait_network(lambda:checked(url,a))
-        if total<n+f:
-            reason='Insufficient balance. Available '+fmt(total)+' / required '+fmt(n+f)+' WART'
-            raise ValueError()
-        if not active():return lock()
-        if options['suffix'] and not confirm_recipient(to,n,f):return
-        if not active():return lock()
-        password=None
-        if options['dual'] or options['reauth']:
-            use_touch=False
-            if options['touch'] and not options['dual']:
-                choice=msg.askyesnocancel('WART','Use Touch ID? Choose No for wallet password.')
-                if choice is None:return
-                use_touch=choice
-            password=authenticate(a,options,'WART authorize '+fmt(n+f)+' WART to '+to,use_touch)
-            if password is None:return
-        reason='Check password and transfer rules'
-        if not permitted(a,password,to,n+f):
-            msg.showerror('WART','Recipient not allowed or total exceeds limit. Not sent.');return
-        if not active():return lock()
-        reason='Fee recheck failed. Review again.'
-        latest=wait_network(network_fees)
-        if (auto and (latest[1]!=f or guarded(*latest,n))) or latest[1]>f:
-            msg.showwarning('Fee changed','New minimum: '+fmt(latest[1])+' WART. Nothing sent. Review again.');return
+        for attempt in range(3):
+            details='Beta · irreversible payment\n'+a+'\n→ '+to+'\nAmount '+fmt(n)+' WART\n'+fee_mode.get()+' fee '+fmt(f)+' WART\nTotal '+fmt(n+f)+' WART\nNode minimums '+fmt(low)+' / '+fmt(minimum)+' WART\n'+url
+            if not msg.askyesno('Fee changed · confirm again' if attempt else 'Confirm payment',details,default='no'):return
+            reason='Nodes unavailable, unsynced or inconsistent'
+            head,total=wait_network(lambda:checked(url,a))
+            if total<n+f:
+                reason='Insufficient balance. Available '+fmt(total)+' / required '+fmt(n+f)+' WART'
+                raise ValueError()
+            if not active():return lock()
+            if options['suffix'] and not confirm_recipient(to,n,f):return
+            if not active():return lock()
+            password=None
+            if options['dual'] or options['reauth']:
+                use_touch=False
+                if options['touch'] and not options['dual']:
+                    use_touch=True
+                password=authenticate(a,options,'WART authorize '+fmt(n+f)+' WART to '+to,use_touch)
+                if password is None and use_touch and active():
+                    if msg.askyesno('Touch ID','Use your wallet password instead?',default='no'):
+                        password=prompt('Wallet password')
+                if password is None:return
+            reason='Check password and transfer rules'
+            if not permitted(a,password,to,n+f):
+                msg.showerror('WART','Recipient not allowed or total exceeds limit. Not sent.');return
+            if not active():return lock()
+            reason='Fee recheck failed. Review again.'
+            latest=wait_network(network_fees)
+            if auto and guarded(*latest,n):
+                msg.showwarning('Auto fee paused','Updated fee exceeds 0.3 WART. Nothing sent.');return
+            if not auto and latest[1]>f:
+                msg.showwarning('Fee changed','New minimum: '+fmt(latest[1])+' WART. Edit your custom fee. Nothing sent.');return
+            if not auto or latest[1]==f:break
+            password=None
+            low,minimum=latest
+            f=minimum
+            if not active():return lock()
+        else:
+            msg.showwarning('Fee unstable','Nothing sent. Review again later.');return
         if not active():return lock()
         reason='Wrong password or invalid wallet file'
         k=unlock(blob(a),password,a) if password is not None else bytes(session_key)
@@ -749,9 +836,17 @@ def send():
         reset_payment();invalidate()
         sent=True
         if wait_network(lambda:rpc('/transaction/add',tx,endpoint=url))['txHash'].lower()!=h:raise ValueError()
-        amount.set('');show('Submitted · pending',h)
+        amount.set('')
+        next_poll=0;poll_job=None
+        receipt=[h,to,n,f,a,'Submitted']
+        draw('receipt')
     except Exception:
-        if sent:show('Unknown result · check history before retrying',h)
+        if sent:
+            if active():
+                next_poll=0;poll_job=None
+                receipt=[h,to,n,f,a,'Result unknown']
+                draw('receipt')
+            else:lock()
         else:msg.showerror('WART','Not sent. '+reason)
 def brand_fonts():
     import tkinter.font as fonts
@@ -787,7 +882,7 @@ def switch_theme():
     os.replace(f.name,home/'appearance')
     draw(page)
 def draw(section='overview',offset=None):
-    global photo,page
+    global photo,page,receipt_status
     opened=bool(active())
     page=section if opened or section in ('accounts','backup','add') else 'overview'
     for c in root.winfo_children():c.destroy()
@@ -884,7 +979,7 @@ def draw(section='overview',offset=None):
     t.Label(top,image=brand_logo(),bg=bg,bd=0).pack(side='left',padx=(0,10))
     label(top,'Warthog Wallet   ',19,title,True,'left')
     chip=frame(top,'left',color=hover,fill='none')
-    label(chip,'  BETA 4.9  ',11,muted,True,y=5)
+    label(chip,'  BETA 5.0  ',11,muted,True,y=5)
     if opened:button(top,'Lock',lock,'soft','right')
     button(top,'Light mode' if dark else 'Dark mode',switch_theme,'plain','right')
     rule(root)
@@ -897,7 +992,7 @@ def draw(section='overview',offset=None):
     t.Frame(body,bg=line,width=1).pack(side='left',fill='y')
     nav=frame(rail,x=14,y=8)
     content=frame(body,x=30,y=12,fill='both',expand=True)
-    pages={'add':'Add account','overview':'Overview','send':'Send WART','accounts':'Accounts','backup':'Backup & restore','security':'Security'}
+    pages={'receipt':'Transfer details','add':'Add account','overview':'Overview','send':'Send WART','accounts':'Accounts','backup':'Backup & restore','security':'Security'}
     for heading,items in [('WALLET',['overview','send']),('MANAGE',['accounts','backup','security'])]:
         label(nav,'   '+heading,12,muted,True,y=(20,7))
         for name in items:
@@ -908,7 +1003,7 @@ def draw(section='overview',offset=None):
             status.set('Unlock your wallet first');return
         draw(name)
     aside=frame(rail,'bottom',20,22)
-    label(aside,'Unlocked  ·  '+str(options['minutes'])+' min' if opened else 'Locked',13,link,True)
+    label(aside,'Idle lock  ·  '+str(options['minutes'])+' min' if opened else 'Locked',13,link,True)
     label(aside,'WART  /  Legacy Mainnet',12,muted,y=(5,0))
     heading=frame(content,y=(3,6))
     label(heading,pages[page] if account.get() else (pages[page] if page=='backup' else 'Welcome'),27,title,True,'left')
@@ -984,6 +1079,23 @@ def draw(section='overview',offset=None):
             except Exception:return
             if opts['touch'] and not opts['dual']:button(row,'Touch ID',lambda:verify(True),'soft')
             return
+    if page=='receipt':
+        h,to,n,f,owner,state=receipt
+        if owner!=a:return lock()
+        hero(state.upper(),fmt(n)+' WART','Network fee  '+fmt(f)+' WART    ·    Total  '+fmt(n+f)+' WART')
+        receipt_status=t.StringVar(value='Confirmed · 2/2' if state=='Confirmed' else 'Waiting for both nodes · do not resend')
+        label(content,'',16,link,True,y=12,var=receipt_status)
+        label(content,'Recipient',13,muted,True,y=(12,5))
+        label(content,to,13,fg,mono=True)
+        label(content,'Transaction ID',13,muted,True,y=(18,5))
+        label(content,h[:32]+'\n'+h[32:],14,fg,mono=True)
+        def copy_id():
+            if not active():return lock()
+            root.clipboard_clear();root.clipboard_append(h);status.set('Transaction ID copied')
+        row=frame(content,y=20)
+        button(row,'Done',lambda:draw('overview'),'main')
+        button(row,'Copy transaction ID',copy_id,'soft')
+        return
     if page=='security':
         note('Rules apply on this Mac only. Stop screen sharing before revealing a key.')
         action('Transfer rules','Optional whitelist and transfer limit',configure)
@@ -1036,7 +1148,9 @@ def draw(section='overview',offset=None):
         return
     hero('ACCOUNT BALANCE','','Refresh to check the on-chain balance',balance)
     ops=frame(content,y=(2,9))
-    button(ops,'Send WART',lambda:navigate('send'),'main')
+    if pending(a).exists():
+        button(ops,'Pending',lambda:draw('receipt') if receipt and receipt[4]==a else check_pending(),'main')
+    else:button(ops,'Send WART',lambda:navigate('send'),'main')
     button(ops,'Refresh balance',query,'soft')
     button(ops,'History',lambda:query(True),'soft')
     rule(content)
@@ -1070,7 +1184,9 @@ if __name__=='__main__':
     try:fcntl.flock(instance,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:
         msg.showinfo('WART','Wallet already open');sys.exit()
-    root=t.Tk();root.title('WART   •   Beta 4.9');root.geometry('1030x780');root.minsize(940,740)
+    root=t.Tk();root.title('WART   •   Beta 5.0');root.geometry('1030x780');root.minsize(940,740)
+    for event in ('<KeyPress>','<ButtonPress>','<MouseWheel>'):
+        root.bind_all(event,interact,add='+')
     family=brand_fonts();logos={}
     dark=(home/'appearance').is_file() and (home/'appearance').read_bytes()==b'dark'
     custom,selected=load_nodes()
@@ -1087,8 +1203,9 @@ if __name__=='__main__':
             other=os.urandom(32);addr=address(other)
             save_new(home/(addr+'.wart'),seal(other,'another test password'))
         assert len(accounts())==6
+        receipt=['ab'*32,addr,100000000,1000,a,'Submitted']
         for dark in (False,True):
-            for section in ('overview','send','security','backup','accounts','add'):
+            for section in ('overview','send','security','backup','accounts','add','receipt'):
                 draw(section);root.update()
                 assert active() and root.winfo_reqheight()<=740,(section,root.winfo_reqheight())
         draw('overview');root.update()
