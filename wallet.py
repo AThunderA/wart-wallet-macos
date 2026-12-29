@@ -1063,7 +1063,7 @@ def draw(section='overview',offset=None):
             trace=variable.trace_add('write',lambda *_:paint())
             c.bind('<Destroy>',lambda e:variable.trace_remove('write',trace))
     def rule(p):t.Frame(p,bg=line,height=1).pack(fill='x')
-    top=frame(root,x=22,y=11)
+    top=frame(root,x=22,y=7)
     t.Label(top,image=brand_logo(),bg=bg,bd=0).pack(side='left',padx=(0,10))
     label(top,'Warthog Wallet   ',19,title,True,'left')
     chip=frame(top,'left',color=hover,fill='none')
@@ -1071,7 +1071,7 @@ def draw(section='overview',offset=None):
     if opened:button(top,'Lock',lock,'soft','right')
     button(top,'Light mode' if dark else 'Dark mode',switch_theme,'plain','right')
     rule(root)
-    bottom=frame(root,'bottom',22,10)
+    bottom=frame(root,'bottom',22,6)
     label(bottom,'Unofficial beta  ·  Avoid storing large balances',13,'#F0B67E' if dark else '#96551E',side='left')
     label(bottom,'',13,link,side='right',var=status)
     t.Frame(root,bg=line,height=1).pack(side='bottom',fill='x')
@@ -1079,7 +1079,7 @@ def draw(section='overview',offset=None):
     rail=frame(body,'left',fill='y');rail.configure(width=240);rail.pack_propagate(False)
     t.Frame(body,bg=line,width=1).pack(side='left',fill='y')
     nav=frame(rail,x=14,y=8)
-    content=frame(body,x=30,y=12,fill='both',expand=True)
+    content=frame(body,x=30,y=6,fill='both',expand=True)
     pages={'receipt':'Transfer details','add':'Add account','overview':'Overview','send':'Send WART','accounts':'Accounts','backup':'Backup & restore','security':'Security'}
     for heading,items in [('WALLET',['overview','send']),('MANAGE',['accounts','backup','security'])]:
         label(nav,'   '+heading,12,muted,True,y=(20,7))
@@ -1102,11 +1102,11 @@ def draw(section='overview',offset=None):
         item.pack(fill='x')
         if combo:item.bind('<<ComboboxSelected>>',lambda e:select_url(v.get()))
     def note(text):
-        box=frame(content,y=14,color=hover)
+        box=frame(content,y=8,color=hover)
         t.Frame(box,width=4,bg=accent).pack(side='left',fill='y')
         label(frame(box,x=12,y=10,color=hover),text,13,fg).configure(wraplength=510)
     def action(text,caption,cmd):
-        row=frame(content,y=16)
+        row=frame(content,y=10)
         button(row,text,cmd,'soft','right')
         label(row,caption,14,fg,y=7).configure(wraplength=360)
         rule(content)
@@ -1192,8 +1192,8 @@ def draw(section='overview',offset=None):
         action('Security settings','Touch ID, transfer checks and auto-lock',login_settings)
         return
     if page=='send':
-        source=frame(content,y=(10,5),color=hover)
-        label(frame(source,x=14,y=13,color=hover),'From  '+a,13,title,mono=True)
+        source=frame(content,y=(4,2),color=hover)
+        label(frame(source,x=14,y=7,color=hover),'From  '+a,13,title,mono=True)
         field('Recipient',dest)
         label(content,'Amount  ·  WART',13,muted,True,y=(9,2))
         amountrow=frame(content)
@@ -1226,23 +1226,23 @@ def draw(section='overview',offset=None):
         toplevel_result=t.StringVar(value='Check the fee before sending.')
         previewrow=frame(content)
         button(previewrow,'Check fee',preview,'soft','right')
-        label(previewrow,'',12,muted,y=9,var=toplevel_result)
+        label(previewrow,'',12,muted,y=5,var=toplevel_result)
         field('Node',node,True)
-        actions=frame(content,y=16)
+        actions=frame(content,y=7)
         button(actions,'Review & send',send,'main')
         button(actions,'Check pending',check_pending,'soft')
         button(actions,'Transfer rules',configure)
         label(content,'Check the full address independently. Transfers are irreversible.',12,muted)
         return
     hero('ACCOUNT BALANCE','','Refresh to check the on-chain balance',balance)
-    ops=frame(content,y=(2,9))
+    ops=frame(content,y=(2,5))
     if pending(a).exists():
         button(ops,'Pending',lambda:draw('receipt') if receipt and receipt[4]==a else check_pending(),'main')
     else:button(ops,'Send WART',lambda:navigate('send'),'main')
     button(ops,'Refresh balance',query,'soft')
     button(ops,'History',lambda:query(True),'soft')
     rule(content)
-    row=frame(content,y=6)
+    row=frame(content,y=3)
     photo=ImageTk.PhotoImage(qrcode.make(a,box_size=4).get_image().convert('RGB'))
     t.Label(row,image=photo,bg='white',bd=0).pack(side='right')
     label(row,'Receive address',15,title,True,y=(14,8))
@@ -1255,7 +1255,7 @@ def draw(section='overview',offset=None):
     field('Node',node,True)
     info=frame(content,y=2)
     button(info,'+ Custom node',node_editor,'soft','right')
-    label(info,'Both public nodes see your address.' if node.get() in NODES[:2] else 'Single node · Queries only',12,muted,y=12)
+    label(info,'Both public nodes see your address.' if node.get() in NODES[:2] else 'Single node · Queries only',12,muted,y=7)
 def accounts():return sorted(p.stem for p in home.glob('*.wart') if re.fullmatch('[a-f0-9]{48}',p.stem))
 if __name__=='__main__':
     if '--test' in sys.argv:
@@ -1302,10 +1302,14 @@ if __name__=='__main__':
             save_new(home/(addr+'.wart'),seal(other,'another test password'))
         assert len(accounts())==6
         receipt=['ab'*32,addr,100000000,1000,a,'Submitted']
+        heights={}
         for dark in (False,True):
             for section in ('overview','send','security','backup','accounts','add','receipt'):
                 draw(section);root.update()
-                assert active() and root.winfo_reqheight()<=740,(section,root.winfo_reqheight())
+                assert active(),section
+                heights[('dark' if dark else 'light',section)]=root.winfo_reqheight()
+        print('Window heights',heights,flush=True)
+        assert max(heights.values())<=740,heights
         draw('overview');root.update()
         node_editor();root.update();root.grab_current().destroy()
         select_url('https://test.invalid:3001');root.update()

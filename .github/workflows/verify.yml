@@ -1,0 +1,40 @@
+name: Verify build
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    timeout-minutes: 20
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.14'
+      - name: Build Apple Silicon app and verify installed ZIP
+        run: |
+          test "$(uname -m)" = arm64
+          python -m pip install -r requirements.txt
+          bash build-native.sh
+      - name: Test wallet behavior offline
+        run: |
+          python -m unittest -v community_test
+          python accounts_test.py
+          python flow_test.py
+          python payments_test.py
+      - name: Launch extracted app with temporary test accounts
+        run: |
+          shopt -s nullglob
+          files=(dist/*.zip)
+          test "${#files[@]}" = 1
+          install_dir=$(mktemp -d)
+          ditto -xk "${files[0]}" "$install_dir"
+          app="$install_dir/Wart.app"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/Wart" --check-install
+          "$app/Contents/MacOS/Wart" --test
+          echo broken >> "$app/Contents/Info.plist"
+          if "$app/Contents/MacOS/Wart" --check-install > check.log 2>&1; then exit 1; fi
+          grep -F 'Integrity check failed' check.log
