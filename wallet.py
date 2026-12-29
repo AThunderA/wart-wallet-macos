@@ -1192,8 +1192,8 @@ def draw(section='overview',offset=None):
         action('Security settings','Touch ID, transfer checks and auto-lock',login_settings)
         return
     if page=='send':
-        source=frame(content,y=(10,5),color=hover)
-        label(frame(source,x=14,y=13,color=hover),'From  '+a,13,title,mono=True)
+        source=frame(content,y=(4,2),color=hover)
+        label(frame(source,x=14,y=7,color=hover),'From  '+a,13,title,mono=True)
         field('Recipient',dest)
         label(content,'Amount  ·  WART',13,muted,True,y=(9,2))
         amountrow=frame(content)
@@ -1226,9 +1226,9 @@ def draw(section='overview',offset=None):
         toplevel_result=t.StringVar(value='Check the fee before sending.')
         previewrow=frame(content)
         button(previewrow,'Check fee',preview,'soft','right')
-        label(previewrow,'',12,muted,y=9,var=toplevel_result)
+        label(previewrow,'',12,muted,y=5,var=toplevel_result)
         field('Node',node,True)
-        actions=frame(content,y=16)
+        actions=frame(content,y=7)
         button(actions,'Review & send',send,'main')
         button(actions,'Check pending',check_pending,'soft')
         button(actions,'Transfer rules',configure)
@@ -1302,10 +1302,14 @@ if __name__=='__main__':
             save_new(home/(addr+'.wart'),seal(other,'another test password'))
         assert len(accounts())==6
         receipt=['ab'*32,addr,100000000,1000,a,'Submitted']
+        heights={}
         for dark in (False,True):
             for section in ('overview','send','security','backup','accounts','add','receipt'):
                 draw(section);root.update()
-                assert active() and root.winfo_reqheight()<=740,(section,root.winfo_reqheight())
+                assert active(),section
+                heights[('dark' if dark else 'light',section)]=root.winfo_reqheight()
+        print('Window heights',heights,flush=True)
+        assert max(heights.values())<=740,heights
         draw('overview');root.update()
         node_editor();root.update();root.grab_current().destroy()
         select_url('https://test.invalid:3001');root.update()
