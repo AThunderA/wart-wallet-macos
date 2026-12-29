@@ -1,8 +1,10 @@
-# WART Wallet for macOS · Beta 5.0
+# WART Wallet for macOS · Beta 5.1
 
-**[Download DMG](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.0.0-beta/Wart-Beta5.0-arm64-fixed.dmg)** · [ZIP](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.0.0-beta/Wart-Beta5.0-arm64.zip) · [SHA-256](SHA256SUMS.txt) · [Installation](INSTALL.md) · [Release notes](https://github.com/AThunderA/wart-wallet-macos/releases/tag/v5.0.0-beta) · [Security](SECURITY.md)
+**[Download DMG](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.1.0-beta/Wart-Beta5.1-arm64.dmg)** · [ZIP](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.1.0-beta/Wart-Beta5.1-arm64.zip) · [SHA-256](SHA256SUMS.txt) · [Installation](INSTALL.md) · [Release notes](https://github.com/AThunderA/wart-wallet-macos/releases/tag/v5.1.0-beta) · [Security](SECURITY.md)
 
-## macOS Beta 5.0 · Apple Silicon
+## macOS Beta 5.1 · Apple Silicon
+
+Recover interrupted password changes on startup and preserve transfer rules. Correct pending transfers and new account balances. This cannot repair accounts already split by an older version. Apple Silicon only. Ad hoc signed, not notarized. Offline tests passed. Native UI and Touch ID remain unverified.
 
 - Review the amount, network fee and total. If the automatic fee changes, review the updated total again before signing.
 - See a receipt with a copyable transaction ID. While unlocked, the wallet checks pending transfers across two nodes and shows progress up to 2/2. If the result is unknown, check the transaction before retrying. Do not resend.

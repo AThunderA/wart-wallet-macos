@@ -1,12 +1,12 @@
-# Installing Beta 5.0 on Apple Silicon
+# Installing Beta 5.1 on Apple Silicon
 
 This is an unofficial, unaudited wallet for **WART Legacy mainnet**. Test with a new disposable account. Do not import valuable keys. This beta is signed ad hoc, lacks Apple notarization and may be blocked by Gatekeeper.
 
-1. Download the [corrected DMG](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.0.0-beta/Wart-Beta5.0-arm64-fixed.dmg) or the [ZIP](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.0.0-beta/Wart-Beta5.0-arm64.zip) and [SHA256SUMS.txt](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.0.0-beta/SHA256SUMS.txt). Discard any earlier 5.0 DMG without the `-fixed` suffix.
-2. In the download folder, check the file you chose. For the ZIP, replace the DMG filename below with `Wart-Beta5.0-arm64.zip`.
+1. Download the [DMG](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.1.0-beta/Wart-Beta5.1-arm64.dmg) or the [ZIP](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.1.0-beta/Wart-Beta5.1-arm64.zip) and [SHA256SUMS.txt](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.1.0-beta/SHA256SUMS.txt).
+2. In the download folder, check the file you chose. For the ZIP, replace the DMG filename below with `Wart-Beta5.1-arm64.zip`.
 
 ```sh
-grep -F '  Wart-Beta5.0-arm64-fixed.dmg' SHA256SUMS.txt | shasum -a 256 -c -
+grep -F '  Wart-Beta5.1-arm64.dmg' SHA256SUMS.txt | shasum -a 256 -c -
 ```
 
 Continue only if the chosen filename is followed by `OK`. This checks file integrity only.

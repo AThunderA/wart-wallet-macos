@@ -1,4 +1,4 @@
-import ctypes,resource
+import ctypes,resource,shutil
 resource.setrlimit(resource.RLIMIT_CORE,(0,0))
 import stat,time,tempfile,concurrent.futures
 from tkinter import filedialog
@@ -159,6 +159,10 @@ def rpc(path,obj=None,endpoint=None):
     ctx=ssl.create_default_context(cafile='/etc/ssl/cert.pem')
     client=urllib.request.build_opener(NoRedirect,urllib.request.HTTPSHandler(context=ctx))
     with client.open(req,timeout=9) as r:d=json.loads(r.read(2000000))
+    return parse_reply(path,d)
+def parse_reply(path,d):
+    if re.fullmatch(r'/account/[0-9a-f]{48}/history/9223372036854775807',path) and d.get('code')==57 and d.get('error')=='not found':
+        return {'perBlock':[]}
     if path.startswith('/transaction/lookup/') and d.get('code')==57 and d.get('error')=='not found':return None
     if d.get('code',0) or d.get('error'):raise ValueError()
     return d['data']
@@ -176,6 +180,7 @@ def readfile(path,size):
         return f.read(size)
 def blob(a):
     if not re.fullmatch('[0-9a-f]{48}',a):raise ValueError()
+    if os.path.lexists(rotation_path(a)):raise OSError('Restart to recover interrupted password change')
     return readfile(home/(a+'.wart'),76)
 import hmac,base64
 session_key=bytearray()
@@ -192,9 +197,11 @@ def read_options(a,k=None):
     v=json.loads(raw[32:])
     if v['minutes'] not in (2,5,15) or any(type(v[i])!=bool for i in ('dual','reauth','suffix')) or not isinstance(v['touch'],str):raise ValueError()
     return v
-def write_options(a,k,v):
+def encode_options(k,v):
     raw=json.dumps(v,sort_keys=True).encode()
-    replace_file(prefs_file(a),hmac.digest(k,b'WART-local-settings-v1'+raw,'sha256')+raw)
+    return hmac.digest(k,b'WART-local-settings-v1'+raw,'sha256')+raw
+def write_options(a,k,v):
+    replace_file(prefs_file(a),encode_options(k,v))
 def touch(a,mode,payload):
     binding=a+':'+sha(blob(a)).hex()
     return subprocess.run([str(base/'Touch'),mode,binding],input=payload,stdout=subprocess.PIPE,
@@ -311,6 +318,74 @@ def replace_file(path,data):
     with tempfile.NamedTemporaryFile(dir=home,delete=False) as f:
         f.write(data);f.flush();os.fsync(f.fileno())
     os.replace(f.name,path)
+def sync_dir(folder):
+    fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+def rotation_path(a):
+    return home/('.rotate-'+a)
+
+def recover_rotation(a):
+    # The journal is published only after all new files and old links are durable.
+    # Compare file identity so a second interrupted rollback is also safe.
+    journal=rotation_path(a)
+    if not os.path.lexists(journal):return
+    if not re.fullmatch('[a-f0-9]{48}',a) or not stat.S_ISDIR(journal.lstat().st_mode):
+        raise ValueError('Invalid change journal')
+    for suffix in ('wart','rules','security49'):
+        old=journal/(suffix+'.old')
+        target=home/(a+'.'+suffix)
+        if not os.path.lexists(old):continue
+        if not stat.S_ISREG(old.lstat().st_mode):raise ValueError()
+        if target.exists() and old.samefile(target):continue
+        link=journal/(suffix+'.restore')
+        link.unlink(missing_ok=True)
+        os.link(old,link)
+        os.replace(link,target)
+    sync_dir(home)
+    retire_rotation(journal)
+
+def retire_rotation(journal):
+    # Renaming the journal is the commit point. Never undo a committed change.
+    retired=home/('.retired-'+secrets.token_hex(16))
+    os.rename(journal,retired)
+    sync_dir(home)
+    shutil.rmtree(retired,ignore_errors=True)
+
+def recover_changes():
+    for p in home.glob('.rotate-*'):recover_rotation(p.name[len('.rotate-'):])
+    for p in home.iterdir():
+        if re.fullmatch(r'\.(retired-[0-9a-f]{32}|stage-[0-9a-f]{32})',p.name) and not p.is_symlink():
+            shutil.rmtree(p,ignore_errors=True)
+
+def commit_rotation(a,changes):
+    journal=rotation_path(a)
+    if os.path.lexists(journal):raise ValueError('Restart required')
+    stage=home/('.stage-'+secrets.token_hex(16))
+    stage.mkdir(mode=0o700)
+    try:
+        for suffix,data in changes.items():
+            target=home/(a+'.'+suffix)
+            if not stat.S_ISREG(target.lstat().st_mode):raise ValueError()
+            os.link(target,stage/(suffix+'.old'))
+            save_new(stage/(suffix+'.next'),data)
+        sync_dir(stage)
+        if not active() or account.get()!=a:raise ValueError()
+        os.rename(stage,journal)
+        sync_dir(home)
+        for suffix in changes:
+            os.replace(journal/(suffix+'.next'),home/(a+'.'+suffix))
+        sync_dir(journal)
+        sync_dir(home)
+        retire_rotation(journal)
+    except Exception:
+        forget()
+        recover_rotation(a)
+        raise
+    finally:
+        if stage.exists():shutil.rmtree(stage,ignore_errors=True)
+
 def rotate(a,old,new,folder):
     if len(new)<8 or old==new:raise ValueError()
     current=blob(a)
@@ -318,7 +393,7 @@ def rotate(a,old,new,folder):
     updated=seal(k,new)
     if unlock(updated,new,a)!=k:raise ValueError()
     rules=rules_path(a);replacement=None
-    if rules.exists():
+    if os.path.lexists(rules):
         length=rules.lstat().st_size
         if not 44<length<1024:raise ValueError()
         raw=readfile(rules,length);aad=b'RULE4'+a.encode()
@@ -332,12 +407,15 @@ def rotate(a,old,new,folder):
     if addr!=a or copy!=updated or unlock(copy,new,a)!=k:raise ValueError()
     if not active() or account.get()!=a or blob(a)!=current:raise ValueError()
     opts=read_options(a,k)
+    changes={}
+    if replacement is not None:
+        if cipher(new,replacement[:16]).decrypt(replacement[16:28],replacement[28:],aad)!=data:raise ValueError()
+        changes['rules']=replacement
     if opts['touch']:
-        opts['touch']='';write_options(a,k,opts)
-    replace_file(home/(a+'.wart'),updated)
-    try:
-        if replacement:replace_file(rules,replacement)
-    except OSError:return False
+        opts['touch']=''
+        changes['security49']=encode_options(k,opts)
+    changes['wart']=updated
+    commit_rotation(a,changes)
     return True
 def change_password():
     if not active() or not device('WART change wallet password'):return
@@ -351,11 +429,12 @@ def change_password():
         if len(new)<8 or old==new or new!=prompt('Repeat new password'):raise ValueError()
         folder=filedialog.askdirectory(title='Choose an offline folder for the new encrypted backup')
         if not folder or not active():return
-        rules_ok=rotate(a,old,new,folder)
+        rotate(a,old,new,folder)
     except Exception:
-        msg.showerror('WART','Change not completed. Check your passwords, session and backup location.');return
+        lock()
+        msg.showerror('WART','Password change not confirmed. Check storage and restart to finish recovery. Keep both passwords and your verified backups.');return
     lock()
-    msg.showinfo('WART','Password changed. New backup verified. Sign in again.' if rules_ok else 'Password changed. Reconfigure transfer rules before sending.')
+    msg.showinfo('WART','Password changed. New backup verified. Sign in again.')
 def history_rows(data,a):
     for block in data['perBlock']:
         for group in ('rewards','transfers'):
@@ -504,8 +583,14 @@ def checked(url,a):
     if any(x['height']==h['height'] and x['hash']!=h['hash'] for x in heads):raise ValueError()
     if any(x['synced'] is not True or (x['pinHeight'],x['pinHash'])!=(h['pinHeight'],h['pinHash']) or abs(x['height']-h['height'])>2 for x in heads):raise ValueError()
     vals=multi(url,'/account/'+a+'/balance')
+    if len(vals)!=len(heads):raise ValueError()
     n=units(vals[0]['balance'])
-    if any(x['address'].lower()!=a or units(x['balance'])!=n or x['balanceE8']!=n for x in vals):raise ValueError()
+    missing=vals[0].get('address') is None
+    for x in vals:
+        if type(x.get('balanceE8')) is not int or units(x['balance'])!=n or x['balanceE8']!=n:raise ValueError()
+        if missing:
+            if n!=0 or x.get('address',False) is not None or x.get('accountId',False) is not None:raise ValueError()
+        elif not isinstance(x.get('address'),str) or x['address'].lower()!=a:raise ValueError()
     return h,n
 def pending(a):return home/(a+'.pending')
 def pending_info(a):
@@ -530,7 +615,10 @@ def progress(a,h,pin):
         for name in ('confirmations','blockHeight','pinHeight','nonceId','amountE8','feeE8'):
             if type(tx[name]) is not int:raise ValueError()
         count=min(count,tx['confirmations'])
-        if count<0 or tx['blockHeight']<=pin or tx['pinHeight']!=pin:raise ValueError()
+        if count<0 or tx['pinHeight']!=pin or pin<=0:raise ValueError()
+        if tx['blockHeight']==0:
+            if tx['confirmations']!=0:raise ValueError()
+        elif tx['blockHeight']<=pin or tx['confirmations']==0:raise ValueError()
         b=bytes.fromhex(tx['toAddress'])
         if len(b)!=24 or sha(b[:20])[:4]!=b[20:]:raise ValueError()
         n,f=units(tx['amount']),units(tx['fee'])
@@ -538,7 +626,7 @@ def progress(a,h,pin):
         fields=(tx['blockHeight'],b,n,f,tx['nonceId'])
         if first is not None and fields!=first:raise ValueError()
         first=fields
-    block_hash(first[0])
+    if first[0]:block_hash(first[0])
     digest=sha(block_hash(pin)+struct.pack('>II3xQ',pin,first[4],f)+b[:20]+struct.pack('>Q',n)).hex()
     if digest!=h:raise ValueError()
     return count
@@ -979,7 +1067,7 @@ def draw(section='overview',offset=None):
     t.Label(top,image=brand_logo(),bg=bg,bd=0).pack(side='left',padx=(0,10))
     label(top,'Warthog Wallet   ',19,title,True,'left')
     chip=frame(top,'left',color=hover,fill='none')
-    label(chip,'  BETA 5.0  ',11,muted,True,y=5)
+    label(chip,'  BETA 5.1  ',11,muted,True,y=5)
     if opened:button(top,'Lock',lock,'soft','right')
     button(top,'Light mode' if dark else 'Dark mode',switch_theme,'plain','right')
     rule(root)
@@ -1184,7 +1272,10 @@ if __name__=='__main__':
     try:fcntl.flock(instance,fcntl.LOCK_EX|fcntl.LOCK_NB)
     except BlockingIOError:
         msg.showinfo('WART','Wallet already open');sys.exit()
-    root=t.Tk();root.title('WART   •   Beta 5.0');root.geometry('1030x780');root.minsize(940,740)
+    try:recover_changes()
+    except Exception:
+        msg.showerror('WART','Could not recover a password change. Check free space and file permissions, then restart. Keep all wallet files.');sys.exit(1)
+    root=t.Tk();root.title('WART   •   Beta 5.1');root.geometry('1030x780');root.minsize(940,740)
     for event in ('<KeyPress>','<ButtonPress>','<MouseWheel>'):
         root.bind_all(event,interact,add='+')
     family=brand_fonts();logos={}

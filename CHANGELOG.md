@@ -1,3 +1,6 @@
+## 5.1 beta
+
+Recover interrupted password changes on startup and preserve transfer rules. Correct pending transfers and new account balances. This cannot repair accounts already split by an older version. Apple Silicon only. Ad hoc signed, not notarized. Offline tests passed. Native UI and Touch ID remain unverified.
 ## macOS Beta 5.0 · Apple Silicon
 
 - Review the amount, network fee and total. If the automatic fee changes, review the updated total again before signing.
