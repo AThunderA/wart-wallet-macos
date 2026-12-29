@@ -1,8 +1,10 @@
-# WART Wallet for macOS · Beta 5.1
+# WART Wallet for macOS · Beta 5.1.1
 
-**[Download DMG](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.1.0-beta/Wart-Beta5.1-arm64.dmg)** · [ZIP](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.1.0-beta/Wart-Beta5.1-arm64.zip) · [SHA-256](SHA256SUMS.txt) · [Installation](INSTALL.md) · [Release notes](https://github.com/AThunderA/wart-wallet-macos/releases/tag/v5.1.0-beta) · [Security](SECURITY.md)
+[Download ZIP](https://github.com/AThunderA/wart-wallet-macos/releases/download/v5.1.1-beta/Wart-Beta5.1.1-arm64.zip) · [SHA-256](SHA256SUMS.txt) · [Installation](INSTALL.md) · [Release notes](https://github.com/AThunderA/wart-wallet-macos/releases/tag/v5.1.1-beta) · [Security](SECURITY.md)
 
-## macOS Beta 5.1 · Apple Silicon
+## macOS Beta 5.1.1 · Apple Silicon
+
+Use the ZIP to replace the 5.1 DMG installation if startup reports “Integrity check failed”. Quit Wart and back up each account before replacing only Wart.app. Keep your wallet data.
 
 Recover interrupted password changes on startup and preserve transfer rules. Correct pending transfers and new account balances. This cannot repair accounts already split by an older version. Apple Silicon only. Ad hoc signed, not notarized. Offline tests passed. Native UI and Touch ID remain unverified.
 

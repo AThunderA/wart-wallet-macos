@@ -1,3 +1,7 @@
+## 5.1.1 beta
+
+Ship a ZIP without Finder metadata. Verify strict signing after extraction and copying. Add an offline `--check-install` mode that exits before opening wallet files.
+
 ## 5.1 beta
 
 Recover interrupted password changes on startup and preserve transfer rules. Correct pending transfers and new account balances. This cannot repair accounts already split by an older version. Apple Silicon only. Ad hoc signed, not notarized. Offline tests passed. Native UI and Touch ID remain unverified.

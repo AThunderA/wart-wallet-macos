@@ -1067,7 +1067,7 @@ def draw(section='overview',offset=None):
     t.Label(top,image=brand_logo(),bg=bg,bd=0).pack(side='left',padx=(0,10))
     label(top,'Warthog Wallet   ',19,title,True,'left')
     chip=frame(top,'left',color=hover,fill='none')
-    label(chip,'  BETA 5.1  ',11,muted,True,y=5)
+    label(chip,'  BETA 5.1.1  ',11,muted,True,y=5)
     if opened:button(top,'Lock',lock,'soft','right')
     button(top,'Light mode' if dark else 'Dark mode',switch_theme,'plain','right')
     rule(root)
@@ -1263,7 +1263,14 @@ if __name__=='__main__':
     if getattr(sys,'frozen',False):
         bundle=Path(sys.executable).parents[2]
         if subprocess.run(['/usr/bin/codesign','--verify','--strict',str(bundle)],env={'PATH':'/usr/bin'}).returncode:
-            msg.showerror('WART','Integrity check failed');sys.exit(1)
+            if '--check-install' in sys.argv:
+                sys.exit('Integrity check failed')
+            msg.showerror('WART','Integrity check failed. Replace Wart.app with a freshly extracted, verified release ZIP. Keep your wallet files.');sys.exit(1)
+    if '--check-install' in sys.argv:
+        if not getattr(sys,'frozen',False):
+            sys.exit('Run this check from the packaged app')
+        print('Wart 5.1.1 startup integrity check passed')
+        sys.exit(0)
     home.mkdir(parents=True,exist_ok=True)
     if home.is_symlink() or home.stat().st_uid!=os.getuid():raise PermissionError()
     home.chmod(0o700)
@@ -1275,7 +1282,7 @@ if __name__=='__main__':
     try:recover_changes()
     except Exception:
         msg.showerror('WART','Could not recover a password change. Check free space and file permissions, then restart. Keep all wallet files.');sys.exit(1)
-    root=t.Tk();root.title('WART   •   Beta 5.1');root.geometry('1030x780');root.minsize(940,740)
+    root=t.Tk();root.title('WART   •   Beta 5.1.1');root.geometry('1030x780');root.minsize(940,740)
     for event in ('<KeyPress>','<ButtonPress>','<MouseWheel>'):
         root.bind_all(event,interact,add='+')
     family=brand_fonts();logos={}
